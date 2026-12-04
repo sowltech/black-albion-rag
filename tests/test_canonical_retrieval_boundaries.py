@@ -21,6 +21,41 @@ def test_checked_in_corpus_excludes_quarantine_and_supplementary_ledgers():
     assert all("candidate" not in hit.source_file for hit in hits)
 
 
+def test_query_grounding_handles_ordinary_avebury_questions(monkeypatch):
+    root = Path(__file__).resolve().parents[1] / "data" / "raw"
+    monkeypatch.setenv("BLACK_ALBION_DATA_DIR", str(root))
+    with TestClient(create_app()) as client:
+        for question in (
+            "Tell me about Avebury",
+            "What do we know about Avebury?",
+            "What is known about Avebury?",
+            "What is the history of Avebury?",
+        ):
+            response = client.post("/query", json={
+                "question": question, "include_tiers": ["I"], "k": 20,
+            })
+            assert response.status_code == 200
+            result = response.json()
+            assert any(
+                hit["record_id"] == "site_avebury_henge" and hit["tier"] == "I"
+                for hit in result["evidence"]
+            ), question
+            assert "tier_iii_speculative" not in json.dumps(result["evidence"])
+
+        for question in (
+            "What do we know about Rhodiumopolis?",
+            "What is the history of Rhodiumopolis?",
+            "What do we know about Avebury Rhodiumopolis?",
+        ):
+            response = client.post("/query", json={
+                "question": question, "include_tiers": ["I"],
+            })
+            assert response.status_code == 200
+            result = response.json()
+            assert result["evidence"] == [], question
+            assert "No grounded evidence" in result["answer"]
+
+
 def _write(root, name, records):
     (root / name).write_text(json.dumps(records), encoding="utf-8")
 

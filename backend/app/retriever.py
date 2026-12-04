@@ -32,6 +32,13 @@ me of on or please proof record records remained say show source sources tell
 than that the their there these they this to was were what when where which
 who why will with would you
 """.split())
+# Strip complete leading question frames, not subject words such as "history"
+# from arbitrary positions. Unknown subjects still face the overlap guard.
+_QUERY_FRAME_RE = re.compile(
+    r"^(?:please\s+)?(?:what\s+(?:do\s+(?:we|you)\s+know|is\s+known)\s+about"
+    r"|what\s+is\s+the\s+history\s+of)\s+",
+    re.IGNORECASE,
+)
 _TIER_FIELDS = (("tier_iii_", "III"), ("tier_ii_", "II"), ("tier_i_", "I"))
 
 
@@ -370,12 +377,16 @@ class BlackAlbionRetriever:
             return []
 
         tier_filter = {t.upper() for t in include_tiers} if include_tiers is not None else VALID_TIERS
-        query_tokens = _tokens(query) - _QUERY_FILLER if require_grounded_match else _tokens(query)
+        subject_query = _QUERY_FRAME_RE.sub("", query, count=1) if require_grounded_match else query
+        query_tokens = _tokens(subject_query)
+        if require_grounded_match:
+            query_tokens -= _QUERY_FILLER
         if not tier_filter or not query_tokens:
             return []
 
         scored: List[RetrievedEvidence] = []
         query_lower = query.lower()
+        subject_lower = subject_query.lower().rstrip("?.!").rstrip()
         # A multi-word prose question needs at least two meaningful matches,
         # and at least half its meaningful words, in one evidence record.
         min_overlap = 1
@@ -390,7 +401,8 @@ class BlackAlbionRetriever:
             overlap = len(query_tokens & _tokens(text))
             if overlap < min_overlap:
                 continue
-            phrase_bonus = 1.5 if query_lower in text.lower() else 0.0
+            phrase = subject_lower if require_grounded_match else query_lower
+            phrase_bonus = 1.5 if phrase and phrase in text.lower() else 0.0
             score = float(overlap) + phrase_bonus
             if score <= 0:
                 continue
