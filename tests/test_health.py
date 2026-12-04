@@ -21,7 +21,7 @@ class HealthTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             raw_dir = Path(tmpdir) / "raw"
             raw_dir.mkdir()
-            (raw_dir / "seed.json").write_text(
+            (raw_dir / "sites.json").write_text(
                 json.dumps(
                     [
                         {
@@ -63,7 +63,7 @@ class HealthTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             raw_dir = Path(tmpdir) / "raw"
             raw_dir.mkdir()
-            (raw_dir / "seed.json").write_text(
+            (raw_dir / "modules.json").write_text(
                 json.dumps(
                     [
                         {
@@ -1031,7 +1031,7 @@ class HealthTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             raw_dir = Path(tmpdir) / "raw"
             raw_dir.mkdir()
-            (raw_dir / "seed.json").write_text(
+            (raw_dir / "sites.json").write_text(
                 json.dumps(
                     [
                         {
@@ -1473,7 +1473,7 @@ class HealthTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             raw_dir = Path(tmpdir) / "raw"
             raw_dir.mkdir()
-            (raw_dir / "seed.json").write_text(
+            (raw_dir / "sites.json").write_text(
                 json.dumps(
                     [
                         {
@@ -1516,7 +1516,7 @@ class HealthTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             raw_dir = Path(tmpdir) / "raw"
             raw_dir.mkdir()
-            (raw_dir / "seed.json").write_text(
+            (raw_dir / "sites.json").write_text(
                 json.dumps(
                     [
                         {
