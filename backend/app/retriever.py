@@ -19,6 +19,45 @@ WORD_RE = re.compile(r"[A-Za-z0-9']+")
 # Default tier when a record does not explicitly declare one.
 DEFAULT_TIER = "I"
 VALID_TIERS = {"I", "II", "III"}
+_CANONICAL_LEDGERS = frozenset(
+    f"{prefix}{kind}.json"
+    for prefix in ("black_albion_", "")
+    for kind in ("sites", "claims", "modules", "sources")
+)
+# These words describe the question, not the historical entity being sought.
+_QUERY_FILLER = frozenset("""
+a about all an and are as at be been by can could describe did do does evidence
+explain find for from give had has have how i important in information is it
+me of on or please proof record records remained say show source sources tell
+than that the their there these they this to was were what when where which
+who why will with would you
+""".split())
+_TIER_FIELDS = (("tier_iii_", "III"), ("tier_ii_", "II"), ("tier_i_", "I"))
+
+
+def _for_tier(value: Any, tier: str) -> Any:
+    """Project tier-specific fields before scoring and serialisation."""
+    if isinstance(value, dict):
+        return {
+            key: _for_tier(item, tier)
+            for key, item in value.items()
+            if all(not key.lower().startswith(prefix) or owner == tier
+                   for prefix, owner in _TIER_FIELDS)
+        }
+    if isinstance(value, list):
+        return [_for_tier(item, tier) for item in value]
+    return value
+
+
+def _evidence_view(record: Dict[str, Any], tier: str) -> Dict[str, Any]:
+    view = _for_tier(record, tier)
+    # Tier I routes use neutral place and time selectors, not mixed-tier tags.
+    if tier == "I" and isinstance(view.get("routing"), dict):
+        view["routing"] = {
+            key: view["routing"][key] for key in ("places", "periods")
+            if key in view["routing"]
+        }
+    return view
 
 
 @dataclass(frozen=True)
@@ -199,6 +238,10 @@ class BlackAlbionRetriever:
             if not data_dir.exists() or not data_dir.is_dir():
                 continue
             for json_path in sorted(data_dir.glob("*.json")):
+                # Research intake, quarantine and supplementary ledgers are
+                # deliberately not part of the canonical retrieval corpus.
+                if json_path.name not in _CANONICAL_LEDGERS:
+                    continue
                 try:
                     payload = json.loads(json_path.read_text(encoding="utf-8"))
                 except (OSError, json.JSONDecodeError):
@@ -222,26 +265,54 @@ class BlackAlbionRetriever:
             return
 
         for record in records:
+            if "candidate_id" in record or "candidate_claims" in record:
+                continue
             if record.get("module_id") and record.get("tier_i_evidence"):
                 self._ingest_module_record(source_path, record)
                 continue
-            text = _record_text(record)
+            tier = _coerce_tier(
+                record.get("tier") or record.get("source_tier") or record.get("evidence_tier")
+            )
+            evidence_view = _evidence_view(record, tier)
+            text = _record_text(evidence_view)
             if not text:
                 continue
-            tier = _coerce_tier(record.get("tier") or record.get("source_tier"))
             self.documents.append(
                 {
                     "source_file": str(source_path),
-                    "record_id": _first_present(record, ("id", "claim_id", "module_id", "site_id")),
+                    "record_id": _first_present(
+                        record, ("id", "claim_id", "module_id", "site_id", "source_id")
+                    ),
                     "tier": tier,
                     "text": text,
                     "metadata": record,
+                    "evidence_view": evidence_view,
                 }
             )
+            # Retain site symbolism for explicit Tier III queries only.
+            if source_path.name in ("sites.json", "black_albion_sites.json") and tier != "III":
+                symbolic_fields = {
+                    key: value for key, value in record.items() if key.startswith("tier_iii_")
+                }
+                if symbolic_fields:
+                    symbolic = _evidence_view({
+                        key: record[key] for key in ("id", "title", "name", "region", "nearest_place")
+                        if key in record
+                    } | symbolic_fields | {"tier": "III"}, "III")
+                    self.documents.append({
+                        "source_file": str(source_path),
+                        "record_id": _first_present(record, ("id", "site_id")),
+                        "tier": "III",
+                        "text": _record_text(symbolic),
+                        "metadata": record,
+                        "evidence_view": symbolic,
+                    })
 
     def _ingest_module_record(self, source_path: Path, record: Dict[str, Any]) -> None:
         for tier in ("I", "II", "III"):
-            text = _module_tier_text(record, tier)
+            metadata_view = _evidence_view(record, tier)
+            metadata_view["retrieved_tier"] = tier
+            text = _module_tier_text(metadata_view, tier)
             if not text:
                 continue
             metadata = dict(record)
@@ -253,6 +324,7 @@ class BlackAlbionRetriever:
                     "tier": tier,
                     "text": text,
                     "metadata": metadata,
+                    "evidence_view": metadata_view,
                 }
             )
 
@@ -291,18 +363,24 @@ class BlackAlbionRetriever:
         k: int = 5,
         include_tiers: Optional[Sequence[str]] = None,
         filters: Optional[Dict[str, Any]] = None,
+        require_grounded_match: bool = False,
     ) -> List[RetrievedEvidence]:
         query = (query or "").strip()
         if not query:
             return []
 
-        tier_filter = {t.upper() for t in include_tiers} if include_tiers else set(VALID_TIERS)
-        query_tokens = _tokens(query)
-        if not query_tokens:
+        tier_filter = {t.upper() for t in include_tiers} if include_tiers is not None else VALID_TIERS
+        query_tokens = _tokens(query) - _QUERY_FILLER if require_grounded_match else _tokens(query)
+        if not tier_filter or not query_tokens:
             return []
 
         scored: List[RetrievedEvidence] = []
         query_lower = query.lower()
+        # A multi-word prose question needs at least two meaningful matches,
+        # and at least half its meaningful words, in one evidence record.
+        min_overlap = 1
+        if require_grounded_match and len(query_tokens) > 1:
+            min_overlap = max(2, (len(query_tokens) + 1) // 2)
         for doc in self.documents:
             if doc["tier"] not in tier_filter:
                 continue
@@ -310,13 +388,18 @@ class BlackAlbionRetriever:
                 continue
             text = doc["text"]
             overlap = len(query_tokens & _tokens(text))
-            if overlap == 0 and query_lower not in text.lower():
+            if overlap < min_overlap:
                 continue
             phrase_bonus = 1.5 if query_lower in text.lower() else 0.0
             score = float(overlap) + phrase_bonus
             if score <= 0:
                 continue
-            metadata = doc["metadata"]
+            metadata = doc["evidence_view"]
+            if query_lower in {
+                str(metadata.get(key, "")).lower()
+                for key in ("id", "source_id", "record_id", "module_id", "claim_id", "site_id")
+            }:
+                score += 2
             title = str(
                 metadata.get("title")
                 or metadata.get("name")
@@ -340,7 +423,7 @@ class BlackAlbionRetriever:
         return scored[:k]
 
     def _matches_filters(self, doc: Dict[str, Any], filters: Dict[str, Any]) -> bool:
-        metadata = doc["metadata"]
+        metadata = doc["evidence_view"]
         field_map = {
             "module_id": metadata.get("module_id"),
             "site_id": metadata.get("site_id") or metadata.get("id"),

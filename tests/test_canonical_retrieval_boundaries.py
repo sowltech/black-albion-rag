@@ -1,0 +1,85 @@
+"""Regression checks for canonical retrieval and tier separation."""
+from pathlib import Path
+import json
+
+from fastapi.testclient import TestClient
+
+from backend.app.main import create_app
+from backend.app.retriever import BlackAlbionRetriever
+from backend.app.vector_ingest import build_chunks
+
+
+def test_checked_in_corpus_excludes_quarantine_and_supplementary_ledgers():
+    root = Path(__file__).resolve().parents[1] / "data" / "raw"
+    retriever = BlackAlbionRetriever([root])
+    assert len(retriever.documents) > 0
+    assert {Path(doc["source_file"]).name for doc in retriever.documents} == {
+        "black_albion_sites.json", "black_albion_modules.json",
+        "black_albion_claims.json", "black_albion_sources.json",
+    }
+    hits = retriever.search("Ivory Bangle Lady York", include_tiers=["I"])
+    assert all("candidate" not in hit.source_file for hit in hits)
+
+
+def _write(root, name, records):
+    (root / name).write_text(json.dumps(records), encoding="utf-8")
+
+
+def test_query_excludes_symbolic_fields_and_filler_only_matches(tmp_path, monkeypatch):
+    _write(tmp_path, "black_albion_sites.json", [{
+        "id": "site_test", "tier": "I", "name": "Archive Fort",
+        "summary": "This is documentary evidence for Archive Fort.",
+        "tier_iii_speculative": {"lens": "Emberchant"},
+    }, {
+        "id": "site_bad", "tier": "I", "name": "Hidden Leads",
+        "candidate_id": "unreviewed", "summary": "Candidateword",
+    }])
+    _write(tmp_path, "black_albion_candidate_claims.json", [
+        {"name": "Ivory Bangle Lady", "candidate_id": "unverified"},
+    ])
+    monkeypatch.setenv("BLACK_ALBION_DATA_DIR", str(tmp_path))
+    with TestClient(create_app()) as client:
+        def query(question, tiers):
+            response = client.post("/query", json={"question": question, "include_tiers": tiers})
+            assert response.status_code == 200
+            return response.json()
+
+        positive = query("What is the evidence for Archive Fort?", ["I"])
+        assert positive["evidence_count"] == 1
+        assert "Emberchant" not in json.dumps(positive)
+        assert "tier_iii_speculative" not in positive["evidence"][0]["metadata"]
+
+        for question in (
+            "Ivory Bangle Lady",
+            "What is the evidence for QZXNV Rhodiumopolis?",
+            "Archive Rhodiumopolis",
+            "Emberchant",
+            "Candidateword",
+        ):
+            result = query(question, ["I"])
+            assert result["evidence"] == []
+            assert "No grounded evidence" in result["answer"]
+
+        symbolic = query("Emberchant", ["III"])
+        assert symbolic["evidence"][0]["tier"] == "III"
+        assert "Speculative / mythic lens" in symbolic["answer"]
+        assert "Emberchant" in symbolic["answer"]
+        assert query("Archive Fort", [])["evidence"] == []
+
+
+def test_vector_chunks_share_corpus_and_tier_boundaries(tmp_path):
+    _write(tmp_path, "black_albion_modules.json", [{
+        "module_id": "T-1", "name": "Archive Fort",
+        "tier_i_evidence": {"summary": "Parchment record"},
+        "tier_ii_interpretation": {"summary": "Trade corridor"},
+        "tier_iii_speculative_logic": {"summary": "Emberchant"},
+    }])
+    _write(tmp_path, "black_albion_candidate_claims.json", [
+        {"title": "Quarantine token", "tier": "I", "candidate_id": "c-1"},
+    ])
+    documents, meta, ids = build_chunks(tmp_path)
+    assert len(documents) == len(set(ids)) == 3
+    assert all("Quarantine token" not in chunk for chunk in documents)
+    assert {entry["tier"]: "Emberchant" in chunk for entry, chunk in zip(meta, documents)} == {
+        "I": False, "II": False, "III": True,
+    }

@@ -1125,6 +1125,7 @@ def create_app() -> FastAPI:
             payload.question,
             k=payload.k,
             include_tiers=payload.include_tiers,
+            require_grounded_match=True,
         )
         prompts = build_prompt(payload.question, evidence)
         answer = (
