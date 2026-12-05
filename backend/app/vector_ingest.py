@@ -13,70 +13,43 @@ retriever in ``retriever.py``.
 """
 from __future__ import annotations
 
-import json
 import sys
+from hashlib import sha256
 from pathlib import Path
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, List
 
-from .retriever import VALID_TIERS, _coerce_tier, _record_text
+from .retriever import BlackAlbionRetriever
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DATA_DIR = REPO_ROOT / "data" / "raw"
 DEFAULT_INDEX_DIR = REPO_ROOT / "data" / "index" / "chroma"
-COLLECTION_NAME = "black_albion_grid"
-
-
-def iter_records(data_dir: Path) -> Iterable[tuple[Path, Dict[str, Any]]]:
-    """Yield ``(source_path, record)`` tuples from every JSON ledger."""
-    for json_path in sorted(data_dir.glob("*.json")):
-        try:
-            payload = json.loads(json_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            print(f"[skip] {json_path.name}: {exc}", file=sys.stderr)
-            continue
-
-        records: List[Dict[str, Any]] = []
-        if isinstance(payload, list):
-            records = [r for r in payload if isinstance(r, dict)]
-        elif isinstance(payload, dict):
-            for key in ("records", "sites", "claims", "sources", "timeline", "items"):
-                inner = payload.get(key)
-                if isinstance(inner, list):
-                    records = [r for r in inner if isinstance(r, dict)]
-                    break
-
-        for record in records:
-            yield json_path, record
+# Do not upsert into the old collection: excluded records would survive.
+COLLECTION_NAME = "black_albion_grid_canonical_v2"
 
 
 def build_chunks(data_dir: Path) -> tuple[List[str], List[Dict[str, Any]], List[str]]:
-    """Return ``(documents, metadatas, ids)`` ready for ``collection.upsert``."""
+    """Build chunks using the same corpus and tier projections as lexical search."""
     documents: List[str] = []
     metadatas: List[Dict[str, Any]] = []
     ids: List[str] = []
+    seen: set[str] = set()
 
-    for source_path, record in iter_records(data_dir):
-        text = _record_text(record)
-        if not text:
-            continue
-        tier = _coerce_tier(record.get("tier") or record.get("source_tier"))
-        if tier not in VALID_TIERS:
-            tier = "I"
-        record_id = (
-            str(record.get("id"))
-            or str(record.get("name") or "")
-            or f"{source_path.stem}_{len(ids)}"
-        )
-        ids.append(record_id)
-        documents.append(text)
-        metadatas.append(
-            {
-                "source_file": source_path.name,
-                "tier": tier,
-                "title": str(record.get("title") or record.get("name") or record_id),
-            }
-        )
+    for doc in BlackAlbionRetriever(data_dirs=[data_dir], strict_read=True).documents:
+        metadata = doc["evidence_view"]
+        source_file = Path(doc["source_file"]).name
+        record_id = doc["record_id"] or sha256(doc["text"].encode("utf-8")).hexdigest()
+        chunk_id = f'{source_file}:{doc["tier"]}:{record_id}'
+        if chunk_id in seen:
+            raise ValueError(f"Duplicate canonical evidence ID: {chunk_id}")
+        seen.add(chunk_id)
+        ids.append(chunk_id)
+        documents.append(doc["text"])
+        metadatas.append({
+            "source_file": source_file,
+            "tier": doc["tier"],
+            "title": str(metadata.get("title") or metadata.get("name") or record_id),
+        })
     return documents, metadatas, ids
 
 
@@ -85,7 +58,7 @@ def ingest(
     index_dir: Path = DEFAULT_INDEX_DIR,
     collection_name: str = COLLECTION_NAME,
 ) -> int:
-    """Upsert every record into a persistent local ChromaDB collection.
+    """Synchronize a dedicated local ChromaDB collection to the canonical corpus.
 
     Returns the number of records indexed. Raises ``RuntimeError`` with a
     helpful hint if ``chromadb`` is not installed.
@@ -100,8 +73,7 @@ def ingest(
 
     documents, metadatas, ids = build_chunks(data_dir)
     if not documents:
-        print(f"[warn] no records found under {data_dir}", file=sys.stderr)
-        return 0
+        raise ValueError(f"No canonical records under {data_dir}; vector index was not refreshed")
 
     index_dir.mkdir(parents=True, exist_ok=True)
     client = chromadb.PersistentClient(path=str(index_dir))
@@ -110,13 +82,18 @@ def ingest(
         name=collection_name,
         embedding_function=default_ef,
     )
+    # Only prune after a successful upsert, so embedding failures do not
+    # delete records from the last successful snapshot.
     collection.upsert(documents=documents, metadatas=metadatas, ids=ids)
+    stale_ids = sorted(set(collection.get(include=[])["ids"]) - set(ids))
+    for offset in range(0, len(stale_ids), 1000):
+        collection.delete(ids=stale_ids[offset:offset + 1000])
     return len(documents)
 
 
 def main() -> int:
     count = ingest()
-    print(f"[ok] vector_ingest: upserted {count} records into {DEFAULT_INDEX_DIR}")
+    print(f"[ok] vector_ingest: synchronized {count} records into {DEFAULT_INDEX_DIR}")
     return 0
 
 

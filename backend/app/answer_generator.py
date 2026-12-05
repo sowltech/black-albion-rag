@@ -52,7 +52,10 @@ def generate_answer(question: str, evidence: Sequence[RetrievedEvidence]) -> str
         for item in bucket:
             citation_map.append((citation_index, item))
             prefix = ""
-            if tier == "II":
+            status = item.metadata.get("source_status")
+            if tier == "I" and status in ("partial", "needs_verification"):
+                prefix = "Not fully verified in the ledger: "
+            elif tier == "II":
                 prefix = "Scholars argue that "
             elif tier == "III":
                 prefix = "Speculatively, "

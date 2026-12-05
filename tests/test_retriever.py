@@ -72,7 +72,8 @@ class RetrieverTests(unittest.TestCase):
     def test_tier_coercion_handles_legacy_labels(self) -> None:
         self.assertEqual("I", _coerce_tier("ARCHIVAL_LEDGER"))
         self.assertEqual("III", _coerce_tier("speculative"))
-        self.assertEqual("I", _coerce_tier(None))
+        self.assertIsNone(_coerce_tier(None))
+        self.assertIsNone(_coerce_tier("IV"))
 
     def test_record_text_flattens_nested_fields(self) -> None:
         record = {

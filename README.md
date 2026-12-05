@@ -60,7 +60,25 @@ The canonical ledgers remain the source of truth:
 - `data/raw/black_albion_sources.json`
 
 Candidate and review material remains outside those ledgers until explicitly
-approved through a future promotion commit.
+approved through a future promotion commit. The four named ledgers are the
+canonical retrieval allowlist. Custom data directories may also use the
+equivalent short names (`sites.json`, `claims.json`, `modules.json`,
+`sources.json`). Supplementary history, bibliographies, timeline and review
+ledgers remain intact and available for separate review, but are not indexed as
+canonical evidence. Evidence results are projected to the requested tier before
+scoring and serialisation. Map and ledger views still expose their labelled
+source layers. The `/query` endpoint abstains when no single record matches
+enough substantive words; this is a conservative lexical check, not semantic
+entailment or independent source verification.
+
+The optional Chroma indexer uses the same allowlist and tier projection. Its
+default collection is now `black_albion_grid_canonical_v2`; do not connect
+evidence queries to an older collection containing mixed-tier records. Use a
+dedicated collection: successful re-indexes prune entries no longer present in
+the canonical corpus. Empty input or an unreadable ledger fails before changing
+the existing index. The live `/query` endpoint still uses the local
+lexical index. Ordinary records with missing or unrecognized tiers are not
+retrieved; legacy recognized labels and structured module tiers still work.
 
 Current canonical ledger counts:
 

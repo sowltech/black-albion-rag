@@ -1111,6 +1111,8 @@ def create_app() -> FastAPI:
     retriever = BlackAlbionRetriever(data_dirs=data_dirs, cache_path=cache_path)
 
     app = FastAPI(
+        # Keep request telemetry local-first even when FastAPI adds new defaults.
+        telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False},
         title="Black Albion RAG",
         version="0.1.0",
         description=(
@@ -1125,6 +1127,7 @@ def create_app() -> FastAPI:
             payload.question,
             k=payload.k,
             include_tiers=payload.include_tiers,
+            require_grounded_match=True,
         )
         prompts = build_prompt(payload.question, evidence)
         answer = (
