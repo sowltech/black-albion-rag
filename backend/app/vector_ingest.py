@@ -35,7 +35,7 @@ def build_chunks(data_dir: Path) -> tuple[List[str], List[Dict[str, Any]], List[
     ids: List[str] = []
     seen: set[str] = set()
 
-    for doc in BlackAlbionRetriever(data_dirs=[data_dir]).documents:
+    for doc in BlackAlbionRetriever(data_dirs=[data_dir], strict_read=True).documents:
         metadata = doc["evidence_view"]
         source_file = Path(doc["source_file"]).name
         record_id = doc["record_id"] or sha256(doc["text"].encode("utf-8")).hexdigest()
@@ -58,7 +58,7 @@ def ingest(
     index_dir: Path = DEFAULT_INDEX_DIR,
     collection_name: str = COLLECTION_NAME,
 ) -> int:
-    """Upsert every record into a persistent local ChromaDB collection.
+    """Synchronize a dedicated local ChromaDB collection to the canonical corpus.
 
     Returns the number of records indexed. Raises ``RuntimeError`` with a
     helpful hint if ``chromadb`` is not installed.
@@ -73,8 +73,7 @@ def ingest(
 
     documents, metadatas, ids = build_chunks(data_dir)
     if not documents:
-        print(f"[warn] no records found under {data_dir}", file=sys.stderr)
-        return 0
+        raise ValueError(f"No canonical records under {data_dir}; vector index was not refreshed")
 
     index_dir.mkdir(parents=True, exist_ok=True)
     client = chromadb.PersistentClient(path=str(index_dir))
@@ -83,13 +82,18 @@ def ingest(
         name=collection_name,
         embedding_function=default_ef,
     )
+    # Only prune after a successful upsert, so embedding failures do not
+    # delete records from the last successful snapshot.
     collection.upsert(documents=documents, metadatas=metadatas, ids=ids)
+    stale_ids = sorted(set(collection.get(include=[])["ids"]) - set(ids))
+    for offset in range(0, len(stale_ids), 1000):
+        collection.delete(ids=stale_ids[offset:offset + 1000])
     return len(documents)
 
 
 def main() -> int:
     count = ingest()
-    print(f"[ok] vector_ingest: upserted {count} records into {DEFAULT_INDEX_DIR}")
+    print(f"[ok] vector_ingest: synchronized {count} records into {DEFAULT_INDEX_DIR}")
     return 0
 
 

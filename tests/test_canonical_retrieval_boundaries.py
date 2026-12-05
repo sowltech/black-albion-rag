@@ -1,12 +1,16 @@
 """Regression checks for canonical retrieval and tier separation."""
 from pathlib import Path
 import json
+import sys
+from types import SimpleNamespace
+
+import pytest
 
 from fastapi.testclient import TestClient
 
 from backend.app.main import create_app
 from backend.app.retriever import BlackAlbionRetriever
-from backend.app.vector_ingest import build_chunks
+from backend.app.vector_ingest import build_chunks, ingest
 
 
 def test_checked_in_corpus_excludes_quarantine_and_supplementary_ledgers():
@@ -118,3 +122,64 @@ def test_vector_chunks_share_corpus_and_tier_boundaries(tmp_path):
     assert {entry["tier"]: "Emberchant" in chunk for entry, chunk in zip(meta, documents)} == {
         "I": False, "II": False, "III": True,
     }
+
+
+def test_unclassified_records_are_not_in_default_evidence(tmp_path):
+    _write(tmp_path, "black_albion_claims.json", [
+        {"claim_id": "claim_unknown", "tier": "IV", "title": "Unknownclassification"},
+        {"claim_id": "claim_missing", "title": "Missingclassification"},
+        {"claim_id": "claim_archival", "tier": "ARCHIVAL_LEDGER", "title": "Knownclassification"},
+    ])
+    retriever = BlackAlbionRetriever([tmp_path])
+    assert not retriever.search("Unknownclassification", include_tiers=["I"])
+    assert not retriever.search("Missingclassification", include_tiers=["I"])
+    assert retriever.search("Knownclassification", include_tiers=["I"])[0].record_id == "claim_archival"
+    _, _, ids = build_chunks(tmp_path)
+    assert ids == ["black_albion_claims.json:I:claim_archival"]
+
+
+def test_vector_refresh_prunes_removed_evidence_and_preserves_index_on_empty_input(
+    tmp_path, monkeypatch
+):
+    config = tmp_path / "raw"
+    config.mkdir()
+    events = []
+    ids = {"old-indexed-entry"}
+
+    def upsert(**payload):
+        events.append("upsert")
+        ids.update(payload["ids"])
+
+    def delete(**payload):
+        events.append("prune")
+        ids.difference_update(payload["ids"])
+
+    collection = SimpleNamespace(upsert=upsert, get=lambda **_: {"ids": list(ids)}, delete=delete)
+    client = SimpleNamespace(get_or_create_collection=lambda **_: collection)
+    monkeypatch.setitem(sys.modules, "chromadb", SimpleNamespace(PersistentClient=lambda **_: client))
+    monkeypatch.setitem(
+        sys.modules, "chromadb.utils",
+        SimpleNamespace(embedding_functions=SimpleNamespace(DefaultEmbeddingFunction=object)),
+    )
+
+    _write(config, "black_albion_sites.json", [
+        {"id": "site_current", "name": "Current Place", "tier": "I"},
+    ])
+    assert ingest(config, tmp_path / "vector") == 1
+    assert events == ["upsert", "prune"]
+    assert ids == {"black_albion_sites.json:I:site_current"}
+
+    _write(config, "black_albion_sites.json", [])
+    with pytest.raises(ValueError, match="not refreshed"):
+        ingest(config, tmp_path / "vector")
+    assert events == ["upsert", "prune"]
+    assert ids == {"black_albion_sites.json:I:site_current"}
+
+    (config / "black_albion_claims.json").write_text("{invalid", encoding="utf-8")
+    _write(config, "black_albion_sites.json", [
+        {"id": "site_different", "name": "Another Place", "tier": "I"},
+    ])
+    with pytest.raises(ValueError, match="Cannot read canonical ledger"):
+        ingest(config, tmp_path / "vector")
+    assert events == ["upsert", "prune"]
+    assert ids == {"black_albion_sites.json:I:site_current"}

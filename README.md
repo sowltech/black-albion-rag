@@ -73,8 +73,12 @@ entailment or independent source verification.
 
 The optional Chroma indexer uses the same allowlist and tier projection. Its
 default collection is now `black_albion_grid_canonical_v2`; do not connect
-evidence queries to an older collection containing mixed-tier records. The
-live `/query` endpoint still uses the local lexical index.
+evidence queries to an older collection containing mixed-tier records. Use a
+dedicated collection: successful re-indexes prune entries no longer present in
+the canonical corpus. Empty input or an unreadable ledger fails before changing
+the existing index. The live `/query` endpoint still uses the local
+lexical index. Ordinary records with missing or unrecognized tiers are not
+retrieved; legacy recognized labels and structured module tiers still work.
 
 Current canonical ledger counts:
 

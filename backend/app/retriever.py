@@ -16,8 +16,6 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 WORD_RE = re.compile(r"[A-Za-z0-9']+")
 
-# Default tier when a record does not explicitly declare one.
-DEFAULT_TIER = "I"
 VALID_TIERS = {"I", "II", "III"}
 _CANONICAL_LEDGERS = frozenset(
     f"{prefix}{kind}.json"
@@ -84,7 +82,7 @@ def _tokens(text: str) -> set[str]:
     return {token.lower() for token in WORD_RE.findall(text)}
 
 
-def _coerce_tier(value: Any) -> str:
+def _coerce_tier(value: Any) -> Optional[str]:
     if isinstance(value, str):
         upper = value.strip().upper()
         if upper in VALID_TIERS:
@@ -100,7 +98,7 @@ def _coerce_tier(value: Any) -> str:
         }
         if upper in mapping:
             return mapping[upper]
-    return DEFAULT_TIER
+    return None
 
 
 def _first_present(record: Dict[str, Any], keys: Sequence[str]) -> str:
@@ -229,9 +227,12 @@ class BlackAlbionRetriever:
         self,
         data_dirs: Sequence[Path],
         cache_path: Optional[Path] = None,
+        *,
+        strict_read: bool = False,
     ) -> None:
         self.data_dirs = [Path(d) for d in data_dirs]
         self.cache_path = Path(cache_path) if cache_path else None
+        self._strict_read = strict_read
         self.documents: List[Dict[str, Any]] = []
         self._load_documents()
         if self.cache_path is not None:
@@ -251,7 +252,9 @@ class BlackAlbionRetriever:
                     continue
                 try:
                     payload = json.loads(json_path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
+                except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+                    if self._strict_read:
+                        raise ValueError(f"Cannot read canonical ledger {json_path}") from exc
                     continue
                 self._ingest_payload(json_path, payload)
 
@@ -280,6 +283,9 @@ class BlackAlbionRetriever:
             tier = _coerce_tier(
                 record.get("tier") or record.get("source_tier") or record.get("evidence_tier")
             )
+            # An unclassified record cannot be assumed to be archival evidence.
+            if tier is None:
+                continue
             evidence_view = _evidence_view(record, tier)
             text = _record_text(evidence_view)
             if not text:
