@@ -11,13 +11,14 @@ Local-first: reads only ``data/raw/*.json`` from the repo (overridable via
 from __future__ import annotations
 
 from html import escape
+import hmac
 import json
 import os
 from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import HTMLResponse
 
 from .answer_generator import generate_answer
@@ -1105,9 +1106,20 @@ def _system_checks_summary() -> Dict[str, str]:
     }
 
 
+def require_api_key(x_api_key: Optional[str] = Header(default=None)) -> None:
+    """Optional auth: enforced only when BLACK_ALBION_API_KEY is set."""
+    expected = os.environ.get("BLACK_ALBION_API_KEY")
+    if not expected:
+        return
+    if not x_api_key or not hmac.compare_digest(
+        x_api_key.encode("utf-8"), expected.encode("utf-8")
+    ):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
+
+
 def create_app() -> FastAPI:
     data_dirs = _resolve_data_dirs()
-    cache_path = DEFAULT_INDEX_DIR / ".retriever_cache.pkl"
+    cache_path = DEFAULT_INDEX_DIR / ".retriever_cache.json"
     retriever = BlackAlbionRetriever(data_dirs=data_dirs, cache_path=cache_path)
 
     app = FastAPI(
@@ -2129,22 +2141,22 @@ def create_app() -> FastAPI:
 </body>
 </html>"""
 
-    @app.get("/modules")
+    @app.get("/modules", dependencies=[Depends(require_api_key)])
     def modules() -> List[Dict[str, Any]]:
         return retriever.modules()
 
-    @app.get("/modules/{module_id}")
+    @app.get("/modules/{module_id}", dependencies=[Depends(require_api_key)])
     def module(module_id: str) -> Dict[str, Any]:
         for item in retriever.modules():
             if item.get("module_id") == module_id:
                 return item
         return {"module_id": module_id, "status": "not_found"}
 
-    @app.get("/sites")
+    @app.get("/sites", dependencies=[Depends(require_api_key)])
     def sites() -> List[Dict[str, Any]]:
         return retriever.sites()
 
-    @app.get("/search")
+    @app.get("/search", dependencies=[Depends(require_api_key)])
     def search(
         q: str = Query(..., min_length=1),
         module_id: Optional[str] = None,
@@ -2191,11 +2203,11 @@ def create_app() -> FastAPI:
             ],
         }
 
-    @app.get("/claims")
+    @app.get("/claims", dependencies=[Depends(require_api_key)])
     def claims(module_id: Optional[str] = None, tier: Optional[str] = None) -> List[Dict[str, Any]]:
         return retriever.claims(module_id=module_id, tier=tier)
 
-    @app.get("/map/layers")
+    @app.get("/map/layers", dependencies=[Depends(require_api_key)])
     def map_layers() -> Dict[str, Any]:
         modules_payload = retriever.modules()
         return {
@@ -2235,15 +2247,15 @@ def create_app() -> FastAPI:
             }
         }
 
-    @app.get("/export/modules.json")
+    @app.get("/export/modules.json", dependencies=[Depends(require_api_key)])
     def export_modules() -> List[Dict[str, Any]]:
         return retriever.modules()
 
-    @app.get("/export/claims.json")
+    @app.get("/export/claims.json", dependencies=[Depends(require_api_key)])
     def export_claims() -> List[Dict[str, Any]]:
         return retriever.claims()
 
-    @app.post("/query", response_model=QueryResponse)
+    @app.post("/query", dependencies=[Depends(require_api_key)], response_model=QueryResponse)
     def query(payload: QueryRequest) -> QueryResponse:
         return _run_query(payload)
 

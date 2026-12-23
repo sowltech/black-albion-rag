@@ -87,7 +87,7 @@ class RetrieverTests(unittest.TestCase):
     def test_cache_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             raw = self._build_corpus(Path(tmpdir))
-            cache_path = Path(tmpdir) / "index" / ".retriever_cache.pkl"
+            cache_path = Path(tmpdir) / "index" / ".retriever_cache.json"
             retriever = BlackAlbionRetriever(data_dirs=[raw], cache_path=cache_path)
             self.assertTrue(cache_path.exists())
             # Second construction should reuse cache silently

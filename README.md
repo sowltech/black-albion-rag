@@ -171,6 +171,15 @@ Open:
 - Dashboard: `http://127.0.0.1:8000/dashboard`
 - Health: `http://127.0.0.1:8000/health`
 
+Security notes:
+
+- Keep `--host 127.0.0.1` (localhost only) unless you add your own network
+  controls; do not expose the app directly to the internet.
+- Optionally set `BLACK_ALBION_API_KEY` to require an `X-API-Key` header on the
+  data endpoints (`/modules`, `/sites`, `/search`, `/claims`, `/map/layers`,
+  `/export/*`, `/query`). When unset, behaviour is unchanged.
+- Install test dependencies with `python3 -m pip install -r requirements-dev.txt`.
+
 If port `8000` is already occupied, use another local port:
 
 ```bash
