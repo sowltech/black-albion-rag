@@ -7,7 +7,6 @@ A vector backend can be layered on top via ``vector_ingest.py`` when wanted.
 from __future__ import annotations
 
 import json
-import pickle
 import re
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -268,14 +267,15 @@ class BlackAlbionRetriever:
         signature = self._signature()
         if self.cache_path.exists():
             try:
-                cached = pickle.loads(self.cache_path.read_bytes())
+                cached = json.loads(self.cache_path.read_text(encoding="utf-8"))
                 if cached.get("signature") == signature:
                     return
-            except (OSError, pickle.UnpicklingError, EOFError):
+            except Exception:
                 pass
         self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-        self.cache_path.write_bytes(
-            pickle.dumps({"signature": signature, "documents": self.documents})
+        self.cache_path.write_text(
+            json.dumps({"signature": signature, "documents": self.documents}, ensure_ascii=False),
+            encoding="utf-8",
         )
 
     def rebuild_cache(self) -> None:
